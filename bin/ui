@@ -36,12 +36,32 @@ from flask import (
 )  # noqa: E402
 
 from flappybot import Status, Trainer  # noqa: E402
+from flappybot.environment import BIRD_X, GameState  # noqa: E402
 
 ASSETS_DIR = ROOT / "static"
 POLL_MS = 750  # HTMX / chart polling interval
+EPISODE_FPS = 30  # playback rate for the recorded episode
 
 app = Flask(__name__)
 TRAINER = Trainer()
+
+# Serialized frames of the most recent episode produced by TRAINER.start(),
+# in the shape flappy-renderer.js expects. Replayed by the page after Start.
+LAST_EPISODE: list[dict] = []
+
+
+def serialize(state: GameState) -> dict:
+    """Shape a GameState into the payload flappy-renderer.js expects."""
+    return {
+        "birdX": BIRD_X,
+        "birdY": state.bird.y,
+        "birdVel": state.bird.y_vel,
+        "birdRadius": state.bird_radius,
+        "pipeWidth": state.pipe_width,
+        "pipes": [{"gap": p.gap, "x": p.x, "y": p.y} for p in state.pipes],
+        "offset": state.offset,
+        "gameOver": state.game_over,
+    }
 
 
 # --- chart abstraction -----------------------------------------------------
@@ -89,9 +109,6 @@ def add_chart(chart: Chart) -> Chart:
 def reset_charts():
     for chart in CHARTS.values():
         chart.reset()
-
-
-add_chart(DummyChart("dummy", "random"))
 
 
 # --- control bar -----------------------------------------------------------
@@ -169,7 +186,8 @@ def logs() -> str:
 def control() -> str:
     match request.args.get("action"):
         case "start":
-            TRAINER.start()
+            global LAST_EPISODE
+            LAST_EPISODE = [serialize(s) for s in TRAINER.start()]
         case "pause":
             TRAINER.pause()
         case "stop":
@@ -184,6 +202,12 @@ def control() -> str:
         can_pause=status == Status.RUNNING,
         can_stop=status in (Status.RUNNING, Status.PAUSED),
     )
+
+
+@app.get("/episode")
+def episode() -> Response:
+    """Frames of the most recent Start rollout, for client-side playback."""
+    return jsonify({"frames": LAST_EPISODE, "fps": EPISODE_FPS})
 
 
 @app.get("/chart/<chart_id>")
@@ -266,6 +290,9 @@ PAGE = """
     .status-paused  { background: #3a2f12; color: #f4c563; }
     .status-idle, .status-stopped { background: #262b36; color: #8a93a6; }
     .charts { display: grid; gap: 14px; }
+    canvas { background: #12151c; border: 1px solid #262b36; border-radius: 6px;
+             max-width: 100%; }
+    .hint { font-size: 13px; margin: 8px 0 0; }
     .logs { margin: 0; max-height: 200px; overflow: auto; font-size: 12px;
             color: #b9c0cf; white-space: pre-wrap; }
     .muted { color: #6b7280; }
@@ -279,6 +306,11 @@ PAGE = """
       {{ control_bar|safe }}
     </section>
     <section class="panel">
+      <h2>Episode</h2>
+      <canvas id="episode-stage" width="600" height="400"></canvas>
+      <p class="hint muted"><span id="episode-status">Press Start to run and replay an episode.</span></p>
+    </section>
+    <section class="panel">
       <h2>Charts</h2>
       <div class="charts">
         {% for c in charts %}
@@ -290,27 +322,42 @@ PAGE = """
       <h2>Logs</h2>
       {{ logs|safe }}
     </section>
-    <canvas id="stage" width="600" height="400"></canvas>
   </main>
 
   <script type="module">
   import FlappyRenderer from '/assets/flappy-renderer.js';
-  const stage = document.getElementById('stage');
-  const renderer = new FlappyRenderer(stage);
-  renderer.render({
-    birdX: 0,
-    birdY: 0,
-    birdVel: 0,
-    birdRadius: 0.15,
-    pipeWidth: 0.1,
-    pipes: [
-      {
-        gap: 0.1,
-        y: 0.2,
+
+  // --- episode playback: replay TRAINER.start()'s rollout after Start -------
+  const episodeRenderer = new FlappyRenderer(document.getElementById('episode-stage'));
+  const episodeStatus = document.getElementById('episode-status');
+  let episodeTimer = null;
+
+  async function playEpisode() {
+    if (episodeTimer) { clearInterval(episodeTimer); episodeTimer = null; }
+    const { frames, fps } = await (await fetch('/episode')).json();
+    if (!frames.length) { episodeStatus.textContent = 'No episode recorded.'; return; }
+
+    let i = 0;
+    episodeStatus.textContent = 'playing ' + frames.length + ' frames @' + fps + 'fps';
+    episodeTimer = setInterval(() => {
+      if (i >= frames.length) {
+        clearInterval(episodeTimer);
+        episodeTimer = null;
+        episodeStatus.textContent = 'done · ' + frames.length + ' frames';
+        return;
       }
-    ],
-    offset: 0,
-    gameOver: false,
+      episodeRenderer.render(frames[i]);
+      i += 1;
+    }, 1000 / fps);
+  }
+
+  // Replay whenever a successful Start control request completes. Listening on
+  // body survives the control-bar's outerHTML swap.
+  document.body.addEventListener('htmx:afterRequest', (e) => {
+    const path = e.detail?.pathInfo?.requestPath || '';
+    if (e.detail?.successful && path.includes('/control') && path.includes('action=start')) {
+      playEpisode();
+    }
   });
 
   // One uPlot per registered chart div; poll /chart/<id> and redraw.
