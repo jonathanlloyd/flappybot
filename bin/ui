@@ -1,0 +1,356 @@
+#!/usr/bin/env python
+"""Flappybot training UI.
+
+A single-file Flask + HTMX app. It does two things right now:
+
+  * wires Start / Pause / Stop buttons to the Trainer, and
+  * renders live charts driven by an in-memory Chart abstraction.
+
+Adding a chart is one line: define/instantiate a Chart and pass it to add_chart().
+Each chart exposes data() as parallel x/y arrays; the page polls /chart/<id> and
+plots the result with uPlot. The bundled DummyChart just appends a random value
+every time it's queried, so you get a live-updating line with no trainer wired in.
+
+Run:  ./bin/ui   (or: make run_ui)   then open http://localhost:5000
+Front-end assets (HTMX, uPlot) are vendored under ./static/ so it works offline.
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import sys
+from pathlib import Path
+
+# Make the repo root importable when run directly as ./bin/ui.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from flask import (
+    Flask,
+    Response,
+    abort,
+    jsonify,
+    render_template_string,
+    request,
+)  # noqa: E402
+
+from flappybot import Status, Trainer  # noqa: E402
+
+ASSETS_DIR = ROOT / "static"
+POLL_MS = 750  # HTMX / chart polling interval
+
+app = Flask(__name__)
+TRAINER = Trainer()
+
+
+# --- chart abstraction -----------------------------------------------------
+
+
+class Chart:
+    """A named live chart backed by in-memory x/y series.
+
+    Subclass and override data() to feed it from a real source. The default just
+    returns whatever has been accumulated.
+    """
+
+    def __init__(self, chart_id: str, label: str) -> None:
+        self.id = chart_id
+        self.label = label
+        self.xs: list[float] = []
+        self.ys: list[float] = []
+
+    def data(self) -> dict:
+        return {"x": self.xs, "y": self.ys}
+
+    def reset(self):
+        self.xs = []
+        self.ys = []
+
+
+class DummyChart(Chart):
+    """Appends a fresh random value every time it's queried."""
+
+    def data(self) -> dict:
+        if TRAINER.status == Status.RUNNING:
+            self.xs.append(len(self.ys))
+            self.ys.append(round(random.random(), 4))
+        return super().data()
+
+
+CHARTS: dict[str, Chart] = {}
+
+
+def add_chart(chart: Chart) -> Chart:
+    CHARTS[chart.id] = chart
+    return chart
+
+
+def reset_charts():
+    for chart in CHARTS.values():
+        chart.reset()
+
+
+add_chart(DummyChart("dummy", "random"))
+
+
+# --- control bar -----------------------------------------------------------
+
+
+def render_control_bar(
+    *,
+    status: str,
+    can_start: bool,
+    can_pause: bool,
+    can_stop: bool,
+) -> str:
+    return render_template_string(
+        CONTROL_BAR,
+        status=status,
+        can_start=can_start,
+        can_pause=can_pause,
+        can_stop=can_stop,
+    )
+
+
+def render_logs(
+    *,
+    logs: list[str],
+    poll_ms: int,
+) -> str:
+    return render_template_string(
+        LOG_VIEWER,
+        logs=logs,
+        poll_ms=poll_ms,
+    )
+
+
+def render_page(
+    *,
+    control_bar: str,
+    logs: str,
+    charts: list[Chart],
+    poll_ms: int,
+) -> str:
+    return render_template_string(
+        PAGE,
+        control_bar=control_bar,
+        logs=logs,
+        charts=charts,
+        poll_ms=poll_ms,
+    )
+
+
+# --- routes ----------------------------------------------------------------
+
+
+@app.get("/")
+def index() -> str:
+    status = TRAINER.status
+    return render_page(
+        control_bar=render_control_bar(
+            status=status,
+            can_start=status != "running",
+            can_pause=status == "running",
+            can_stop=status in ("running", "paused"),
+        ),
+        logs=render_logs(logs=TRAINER.logs(), poll_ms=POLL_MS),
+        charts=list(CHARTS.values()),
+        poll_ms=POLL_MS,
+    )
+
+
+@app.get("/logs")
+def logs() -> str:
+    return render_logs(logs=TRAINER.logs(), poll_ms=POLL_MS)
+
+
+@app.post("/control")
+def control() -> str:
+    match request.args.get("action"):
+        case "start":
+            TRAINER.start()
+        case "pause":
+            TRAINER.pause()
+        case "stop":
+            reset_charts()
+            TRAINER.stop()
+        case _:
+            abort(400)
+    status = TRAINER.status
+    return render_control_bar(
+        status=status,
+        can_start=status != Status.RUNNING,
+        can_pause=status == Status.RUNNING,
+        can_stop=status in (Status.RUNNING, Status.PAUSED),
+    )
+
+
+@app.get("/chart/<chart_id>")
+def chart_data(chart_id: str) -> Response:
+    chart = CHARTS.get(chart_id)
+    if chart is None:
+        abort(404)
+    return jsonify(chart.data())
+
+
+@app.get("/assets/<path:filename>")
+def assets(filename: str) -> Response:
+    path = (ASSETS_DIR / filename).resolve()
+    if not str(path).startswith(str(ASSETS_DIR)) or not path.is_file():
+        abort(404)
+    ctype = (
+        "text/javascript"
+        if path.suffix == ".js"
+        else "text/css" if path.suffix == ".css" else "application/octet-stream"
+    )
+    return Response(path.read_bytes(), mimetype=ctype)
+
+
+# ===========================================================================
+# Templates (inline to keep the app a single file)
+# ===========================================================================
+
+CONTROL_BAR = """
+<div id="control-bar">
+  <div class="controls">
+    <button hx-post="/control?action=start" hx-target="#control-bar" hx-swap="outerHTML"
+            {{ 'disabled' if not can_start else '' }}>▶ Start</button>
+    <button hx-post="/control?action=pause" hx-target="#control-bar" hx-swap="outerHTML"
+            {{ 'disabled' if not can_pause else '' }}>⏸ Pause</button>
+    <button hx-post="/control?action=stop" hx-target="#control-bar" hx-swap="outerHTML"
+            {{ 'disabled' if not can_stop else '' }}>⏹ Stop</button>
+    <span class="status status-{{ status }}">{{ status }}</span>
+  </div>
+</div>
+"""
+
+LOG_VIEWER = """
+<div id="log-viewer" hx-ext="morph" hx-get="/logs"
+     hx-trigger="every {{ poll_ms }}ms" hx-swap="morph:outerHTML">
+  <pre class="logs">{% for line in logs %}{{ line }}
+{% else %}<span class="muted">No log output yet.</span>{% endfor %}</pre>
+</div>
+"""
+
+PAGE = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flappybot — training</title>
+  <link rel="stylesheet" href="/assets/uPlot.min.css">
+  <script src="/assets/htmx.min.js"></script>
+  <script src="/assets/idiomorph-ext.min.js"></script>
+  <script src="/assets/uPlot.iife.min.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; font: 14px/1.4 system-ui, sans-serif;
+           background: #12151c; color: #e6e9ef; }
+    header { padding: 12px 20px; border-bottom: 1px solid #262b36; }
+    header h1 { font-size: 18px; margin: 0; }
+    main { display: grid; gap: 16px; padding: 16px; max-width: 640px; }
+    .panel { background: #171b24; border: 1px solid #262b36; border-radius: 8px;
+             padding: 14px; }
+    .panel h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase;
+                letter-spacing: .05em; color: #8a93a6; }
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    button { background: #232a37; color: #e6e9ef; border: 1px solid #333c4d;
+             border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+    button:hover:not(:disabled) { background: #2c3547; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    .status { padding: 2px 8px; border-radius: 4px; font-weight: 600;
+              text-transform: uppercase; font-size: 11px; }
+    .status-running { background: #16341f; color: #6ee7a0; }
+    .status-paused  { background: #3a2f12; color: #f4c563; }
+    .status-idle, .status-stopped { background: #262b36; color: #8a93a6; }
+    .charts { display: grid; gap: 14px; }
+    .logs { margin: 0; max-height: 200px; overflow: auto; font-size: 12px;
+            color: #b9c0cf; white-space: pre-wrap; }
+    .muted { color: #6b7280; }
+  </style>
+</head>
+<body>
+  <header><h1>Flappybot</h1></header>
+  <main>
+    <section class="panel">
+      <h2>Control</h2>
+      {{ control_bar|safe }}
+    </section>
+    <section class="panel">
+      <h2>Charts</h2>
+      <div class="charts">
+        {% for c in charts %}
+        <div id="chart-{{ c.id }}" data-chart-id="{{ c.id }}" data-label="{{ c.label }}"></div>
+        {% endfor %}
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Logs</h2>
+      {{ logs|safe }}
+    </section>
+    <canvas id="stage" width="600" height="400"></canvas>
+  </main>
+
+  <script type="module">
+  import FlappyRenderer from '/assets/flappy-renderer.js';
+  const stage = document.getElementById('stage');
+  const renderer = new FlappyRenderer(stage);
+  renderer.render({
+    birdX: 0,
+    birdY: 0,
+    birdVel: 0,
+    birdRadius: 0.15,
+    pipeWidth: 0.1,
+    pipes: [
+      {
+        gap: 0.1,
+        y: 0.2,
+      }
+    ],
+    offset: 0,
+    gameOver: false,
+  });
+
+  // One uPlot per registered chart div; poll /chart/<id> and redraw.
+  function mkChart(el, title) {
+    const opts = {
+      width: 580, height: 160, title,
+      scales: { x: { time: false } },
+      axes: [
+        { stroke: "#8a93a6", grid: { stroke: "#222833" } },
+        { stroke: "#8a93a6", grid: { stroke: "#222833" } },
+      ],
+      series: [
+        { label: "x" },
+        { label: title, stroke: "#6ee7a0", width: 2, points: { show: false } },
+      ],
+    };
+    return new uPlot(opts, [[], []], el);
+  }
+
+  const charts = [...document.querySelectorAll("[data-chart-id]")].map(el => ({
+    id: el.dataset.chartId,
+    plot: mkChart(el, el.dataset.label),
+  }));
+
+  async function poll() {
+    for (const c of charts) {
+      try {
+        const d = await (await fetch("/chart/" + c.id)).json();
+        c.plot.setData([d.x, d.y]);
+      } catch (e) { /* ignore transient errors */ }
+    }
+  }
+  setInterval(poll, {{ poll_ms }});
+  poll();
+  </script>
+</body>
+</html>
+"""
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("FLAPPYBOT_UI_PORT", "5000"))
+    app.run(host="127.0.0.1", port=port, debug=True, use_reloader=True)

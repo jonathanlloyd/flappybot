@@ -1,0 +1,255 @@
+#!/usr/bin/env python
+"""Flappybot manual playtest.
+
+A single-file Flask + HTMX app (sibling of ./bin/ui) whose only job is to let a
+human drive the *existing* game environment by hand, so you can feel whether the
+physics is playable before wiring up training.
+
+It adds NO game logic. The server holds one GameState and does exactly one thing
+per request:
+
+  * POST /play/new      -> state = make_state(seed)   (from flappybot.environment)
+  * POST /play/tick     -> state = step(state, action) (from flappybot.environment)
+  * POST /play/simulate -> run N ticks server-side (flapping every FLAP_EVERY
+                           ticks) and return every frame for client playback
+
+The browser advances the sim one frame at a time by hand: Space posts a NO_FLAP
+step, F posts a FLAP step, and each response is drawn with the same vendored
+flappy-renderer.js that ./bin/ui uses. Stepping by keypress makes it easy to
+inspect the physics frame by frame.
+
+The batch-simulation section asks the server for a user-configurable number of
+ticks, simulated in one shot, then plays the returned frames back at 30fps.
+
+Run:  ./bin/playtest   (or: make playtest)   then open http://localhost:5001
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+# Make the repo root importable when run directly as ./bin/playtest.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from flask import (
+    Flask,
+    Response,
+    jsonify,
+    render_template_string,
+    request,
+)  # noqa: E402
+
+from flappybot.environment import (  # noqa: E402
+    BIRD_X,
+    Action,
+    GameState,
+    make_state,
+    step,
+)
+
+ASSETS_DIR = ROOT / "static"
+SEED = 1  # fixed seed so the starting layout is reproducible
+FLAP_EVERY = 10  # batch sim: flap once every this many ticks (matched to FLAP_VEL)
+MAX_SIM_TICKS = 5000  # cap batch length so the payload stays reasonable
+PLAYBACK_FPS = 30  # client playback rate for a batch simulation
+
+app = Flask(__name__)
+
+# The single in-memory game the page drives. Reset by POST /play/new.
+GAME: GameState = make_state(SEED)
+
+
+def serialize(state: GameState) -> dict:
+    """Shape a GameState into the payload flappy-renderer.js expects."""
+    return {
+        "birdX": BIRD_X,
+        "birdY": state.bird.y,
+        "birdVel": state.bird.y_vel,
+        "birdRadius": state.bird_radius,
+        "pipeWidth": state.pipe_width,
+        "pipes": [{"gap": p.gap, "x": p.x, "y": p.y} for p in state.pipes],
+        "offset": state.offset,
+        "gameOver": state.game_over,
+    }
+
+
+# --- routes ----------------------------------------------------------------
+
+
+@app.get("/")
+def index() -> str:
+    return render_template_string(PAGE)
+
+
+@app.post("/play/new")
+def play_new() -> Response:
+    global GAME
+    GAME = make_state(SEED)
+    return jsonify(serialize(GAME))
+
+
+@app.post("/play/tick")
+def play_tick() -> Response:
+    global GAME
+    action = Action.FLAP if request.args.get("flap") == "1" else Action.NO_FLAP
+    GAME = step(GAME, action)
+    return jsonify(serialize(GAME))
+
+
+@app.post("/play/simulate")
+def play_simulate() -> Response:
+    """Run a fresh N-tick game server-side and return every frame.
+
+    The bird flaps on a regular cadence (every FLAP_EVERY ticks). This runs on
+    its own local state and does not disturb the manually-driven GAME.
+    """
+    ticks = max(0, min(request.args.get("ticks", default=0, type=int), MAX_SIM_TICKS))
+    state = make_state(SEED)
+    frames = [serialize(state)]
+    for i in range(ticks):
+        action = Action.FLAP if i % FLAP_EVERY == 0 else Action.NO_FLAP
+        state = step(state, action)
+        frames.append(serialize(state))
+    return jsonify({"frames": frames, "fps": PLAYBACK_FPS})
+
+
+@app.get("/assets/<path:filename>")
+def assets(filename: str) -> Response:
+    path = (ASSETS_DIR / filename).resolve()
+    if not str(path).startswith(str(ASSETS_DIR)) or not path.is_file():
+        from flask import abort
+
+        abort(404)
+    ctype = (
+        "text/javascript"
+        if path.suffix == ".js"
+        else "text/css" if path.suffix == ".css" else "application/octet-stream"
+    )
+    return Response(path.read_bytes(), mimetype=ctype)
+
+
+# ===========================================================================
+# Template (inline to keep the app a single file)
+# ===========================================================================
+
+PAGE = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flappybot — playtest</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; font: 14px/1.4 system-ui, sans-serif;
+           background: #12151c; color: #e6e9ef;
+           display: grid; place-items: center; min-height: 100vh; }
+    main { display: grid; gap: 12px; justify-items: center; padding: 16px; }
+    h1 { font-size: 16px; margin: 0; color: #8a93a6; text-transform: uppercase;
+         letter-spacing: .05em; }
+    h2 { font-size: 12px; margin: 14px 0 0; color: #8a93a6; text-transform: uppercase;
+         letter-spacing: .05em; }
+    canvas { background: #171b24; border: 1px solid #262b36; border-radius: 8px; }
+    .hint { color: #6b7280; font-size: 13px; }
+    hr { width: 100%; border: none; border-top: 1px solid #262b36; margin: 4px 0; }
+    button { background: #232a37; color: #e6e9ef; border: 1px solid #333c4d;
+             border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+    button:hover { background: #2c3547; }
+    input { background: #171b24; color: #e6e9ef; border: 1px solid #333c4d;
+            border-radius: 6px; padding: 5px 8px; font-size: 13px; width: 6em; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Flappybot playtest</h1>
+    <canvas id="stage" width="600" height="400"></canvas>
+    <p class="hint"><kbd>Space</kbd> step · <kbd>F</kbd> step + flap · <button id="reset">New game</button></p>
+
+    <hr>
+
+    <h2>Batch simulation</h2>
+    <canvas id="sim-stage" width="600" height="400"></canvas>
+    <p class="hint">
+      <label>ticks <input id="sim-ticks" type="number" value="300" min="1" max="5000"></label>
+      <button id="simulate">Simulate &amp; play @30fps</button>
+      <span id="sim-status"></span>
+    </p>
+  </main>
+
+  <script type="module">
+  import FlappyRenderer from '/assets/flappy-renderer.js';
+
+  const stage = document.getElementById('stage');
+  const renderer = new FlappyRenderer(stage);
+
+  // Manual frame stepping: Space advances one frame (no flap), F advances with a flap.
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); tick(0); }
+    else if (e.code === 'KeyF') { e.preventDefault(); tick(1); }
+  });
+  document.getElementById('reset').addEventListener('click', newGame);
+
+  async function newGame() {
+    const state = await (await fetch('/play/new', { method: 'POST' })).json();
+    renderer.render(state);
+  }
+
+  // Advance exactly one step() and draw the result.
+  async function tick(flap) {
+    try {
+      const state = await (
+        await fetch('/play/tick?flap=' + flap, { method: 'POST' })
+      ).json();
+      renderer.render(state);
+    } catch (e) { /* ignore transient errors */ }
+  }
+
+  await newGame();
+
+  // --- batch simulation: ask the server for N ticks, then play at 30fps -----
+  const simRenderer = new FlappyRenderer(document.getElementById('sim-stage'));
+  const simTicks = document.getElementById('sim-ticks');
+  const simStatus = document.getElementById('sim-status');
+  let simTimer = null;
+
+  document.getElementById('simulate').addEventListener('click', simulate);
+
+  async function simulate() {
+    if (simTimer) { clearInterval(simTimer); simTimer = null; }
+    const ticks = parseInt(simTicks.value, 10) || 0;
+    simStatus.textContent = 'simulating…';
+    const { frames, fps } = await (
+      await fetch('/play/simulate?ticks=' + ticks, { method: 'POST' })
+    ).json();
+
+    let i = 0;
+    simStatus.textContent = 'playing ' + frames.length + ' frames @' + fps + 'fps';
+    simTimer = setInterval(() => {
+      if (i >= frames.length) {
+        clearInterval(simTimer);
+        simTimer = null;
+        simStatus.textContent = 'done · ' + frames.length + ' frames';
+        return;
+      }
+      simRenderer.render(frames[i]);
+      i += 1;
+    }, 1000 / fps);
+  }
+
+  // Show the starting layout in the sim canvas (ticks=0 leaves GAME untouched).
+  const { frames: initial } = await (
+    await fetch('/play/simulate?ticks=0', { method: 'POST' })
+  ).json();
+  simRenderer.render(initial[0]);
+  </script>
+</body>
+</html>
+"""
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("FLAPPYBOT_PLAYTEST_PORT", "5001"))
+    app.run(host="127.0.0.1", port=port, debug=True, use_reloader=True)
