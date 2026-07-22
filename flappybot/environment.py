@@ -47,6 +47,7 @@ class GameState:
     pipes: list[PipeState]
     game_over: bool = False
     immortal: bool = False
+    pipes_passed: int = 0
 
 
 def make_state(seed: int) -> GameState:
@@ -109,6 +110,14 @@ def step(previous_state: GameState, action: Action) -> GameState:
         collided_with_pipe or collided_with_floor
     )
 
+    pipes_passed = previous_state.pipes_passed
+    for previous_pipe, current_pipe in zip(previous_state.pipes, pipes):
+        current_pipe_passed = _has_passed_bird(current_pipe)
+        previous_pipe_passed = _has_passed_bird(previous_pipe)
+        if current_pipe_passed and not previous_pipe_passed:
+            pipes_passed += 1
+            break
+
     return GameState(
         seed=previous_state.seed,
         offset=offset,
@@ -121,6 +130,7 @@ def step(previous_state: GameState, action: Action) -> GameState:
         pipes=pipes,
         game_over=game_over,
         immortal=previous_state.immortal,
+        pipes_passed=pipes_passed,
     )
 
 
@@ -138,6 +148,10 @@ def _bird_hit_pipe(bird_y: float, bird_radius: float, pipe: PipeState) -> bool:
     bird_top = bird_y - bird_radius
     bird_bottom = bird_y + bird_radius
     return bird_top < gap_top or bird_bottom > gap_bottom
+
+
+def _has_passed_bird(pipe: PipeState) -> bool:
+    return pipe.x + PIPE_WIDTH < BIRD_X - BIRD_RADIUS / 2
 
 
 def _move_pipe(pipe: PipeState, seed: int) -> PipeState:

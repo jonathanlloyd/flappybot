@@ -27,12 +27,16 @@ class AgentInput:
 
 @dataclass
 class AgentOutput:
-    flap_prob: float
-    no_flap_prob: float
+    logits_tensor: torch.Tensor
+    probabilities_tensor: torch.Tensor
 
-    @staticmethod
-    def from_tensor(tensor: torch.Tensor) -> "AgentOutput":
-        return AgentOutput(tensor[0].item(), tensor[1].item())
+    @property
+    def flap_prob(self) -> float:
+        return self.probabilities_tensor[0].item()
+
+    @property
+    def no_flap_prob(self) -> float:
+        return self.probabilities_tensor[1].item()
 
 
 class FlappyAgent(nn.Module):
@@ -58,4 +62,7 @@ class FlappyAgent(nn.Module):
 
         probabilities = F.softmax(world_states, dim=-1)
 
-        return [AgentOutput.from_tensor(prob) for prob in probabilities]
+        return [
+            AgentOutput(logits, prob)
+            for logits, prob in zip(world_states, probabilities)
+        ]
