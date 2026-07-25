@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "flask>=3.0",
+    "numpy>=2.5.1",
+    "safetensors>=0.8.0",
     "torch>=2.12.1",
 ]
 

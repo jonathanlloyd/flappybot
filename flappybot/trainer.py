@@ -13,6 +13,7 @@ from enum import StrEnum
 import random
 import statistics
 
+from safetensors.torch import save_file
 import torch
 import torch.nn.functional as F
 
@@ -166,6 +167,11 @@ class Trainer:
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+
+        # Save the model weights to disk
+        model_weights = agent.state_dict()
+        model_id = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        save_file(model_weights, f"{model_id}.safetensors")
 
         # Eval rollout: run the trained agent greedily through one fresh episode
         # and return every frame so the UI can replay it.
