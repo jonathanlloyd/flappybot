@@ -5,7 +5,7 @@ from enum import StrEnum
 import random
 
 PIPE_WIDTH = 0.1
-PIPE_SEPARATION = 0.4
+PIPE_SEPARATION = 0.2
 PIPE_GAP = 0.35
 PIPE_COUNT = 4
 PIPE_PADDING = 0.1

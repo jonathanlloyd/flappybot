@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flappybot — standalone player</title>
+  <link rel="icon" href="data:,">
+
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; font: 14px/1.4 system-ui, sans-serif;
+           background: #12151c; color: #e6e9ef;
+           display: grid; place-items: center; min-height: 100vh; }
+    main { display: grid; gap: 16px; padding: 20px;
+           grid-template-columns: auto minmax(220px, 260px); align-items: start; }
+    h1 { grid-column: 1 / -1; font-size: 16px; margin: 0; color: #8a93a6;
+         text-transform: uppercase; letter-spacing: .05em; }
+    canvas { background: #171b24; border: 1px solid #262b36; border-radius: 8px;
+             display: block; max-width: 100%; }
+    .stage { display: grid; gap: 12px; }
+
+    fieldset { border: 1px solid #262b36; border-radius: 8px; padding: 12px;
+               margin: 0; display: grid; gap: 8px; }
+    legend { color: #8a93a6; font-size: 12px; text-transform: uppercase;
+             letter-spacing: .05em; padding: 0 4px; }
+    label { display: grid; grid-template-columns: 1fr 7em; gap: 8px;
+            align-items: center; }
+    label span { font-family: ui-monospace, monospace; font-size: 12px;
+                 color: #b9c0cf; }
+    input { background: #171b24; color: #e6e9ef; border: 1px solid #333c4d;
+            border-radius: 6px; padding: 5px 8px; font-size: 13px; width: 100%; }
+    #params, #features, #probs { display: grid; gap: 8px; }
+    .buttons { display: flex; gap: 8px; }
+    button { flex: 1; background: #232a37; color: #e6e9ef; border: 1px solid #333c4d;
+             border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; }
+    button:hover:not(:disabled) { background: #2c3547; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+
+    #status { font-size: 12px; color: #8a93a6; min-height: 1.4em; }
+    #status.error { color: #ff8a8a; }
+
+    .row { display: grid; grid-template-columns: 1fr auto; gap: 8px;
+           align-items: center; font-size: 12px; }
+    .row span { font-family: ui-monospace, monospace; color: #8a93a6; }
+    .row b { font-family: ui-monospace, monospace; font-weight: 600;
+             color: #e6e9ef; font-variant-numeric: tabular-nums; }
+    #probs .row { grid-template-columns: 1fr 60px auto; }
+    #probs i { height: 6px; border-radius: 3px; background: #232a37;
+               position: relative; overflow: hidden; }
+    #probs i::after { content: ""; position: absolute; inset: 0;
+                      width: var(--fill, 0%); background: #4d8dff; }
+    #action { font-family: ui-monospace, monospace; font-weight: 700; }
+    #action[data-action="FLAP"] { color: #6ee787; }
+    #action[data-action="NO_FLAP"] { color: #8a93a6; }
+
+    @media (max-width: 720px) { main { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Flappybot standalone player</h1>
+
+    <div class="stage">
+      <canvas id="stage" width="600" height="400"></canvas>
+      <fieldset>
+        <legend>policy internals</legend>
+        <div id="features"></div>
+        <div id="probs"></div>
+        <div class="row"><span>action</span><b id="action">—</b></div>
+      </fieldset>
+    </div>
+
+    <form id="controls" onsubmit="return false">
+      <fieldset>
+        <legend>parameters</legend>
+        <div id="params"></div>
+        <div class="buttons">
+          <button id="play" type="button" disabled>Play</button>
+          <button id="stop" type="button" disabled>Stop</button>
+        </div>
+        <p id="status"></p>
+      </fieldset>
+    </form>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
